@@ -289,7 +289,14 @@ async function getChangesInLastCommit() {
     core.startGroup(`Change detection in last commit`);
     let output = '';
     try {
-        output = (await gitExec(['log', '--format=', '--no-renames', '--name-status', '-z', '-n', '1'])).stdout;
+        const revList = await gitExec(['rev-list', '--parents', '-n', '1', exports.HEAD, '--'], { silent: true });
+        const [head, visibleParent] = revList.stdout.trim().split(' ');
+        const parent = visibleParent !== null && visibleParent !== void 0 ? visibleParent : (await getParentAtHistoryBoundary(head));
+        const options = ['--no-renames', '--name-status', '-z'];
+        const args = parent
+            ? ['diff', ...options, parent, head, '--']
+            : ['diff-tree', '--root', '--no-commit-id', '-r', ...options, head, '--'];
+        output = (await gitExec(args)).stdout;
     }
     finally {
         fixStdOutNullTermination();
@@ -298,6 +305,21 @@ async function getChangesInLastCommit() {
     return parseGitDiffOutput(output);
 }
 exports.getChangesInLastCommit = getChangesInLastCommit;
+async function getParentAtHistoryBoundary(head) {
+    var _a;
+    // Revision walks omit parent links at a shallow boundary. Read the commit header to distinguish a true root.
+    const commit = await gitExec(['cat-file', 'commit', head], { silent: true });
+    const header = commit.stdout.split('\n\n', 1)[0];
+    const parent = (_a = header.match(/^parent ([0-9a-f]+)$/m)) === null || _a === void 0 ? void 0 : _a[1];
+    if (!parent || (await hasCommit(parent, true))) {
+        return parent;
+    }
+    await gitExec(['fetch', '--no-tags', '--deepen=1', 'origin', head], { ignoreReturnCode: true });
+    if (!(await hasCommit(parent, true))) {
+        throw new Error('The parent of the last commit is unavailable. Set actions/checkout fetch-depth to at least 2.');
+    }
+    return parent;
+}
 async function getChanges(base, head) {
     const baseRef = await ensureRefAvailable(base);
     const headRef = await ensureRefAvailable(head);
@@ -468,8 +490,8 @@ function isGitSha(ref) {
     return /^[a-z0-9]{40}$/.test(ref);
 }
 exports.isGitSha = isGitSha;
-async function hasCommit(ref) {
-    return (await gitExec(['cat-file', '-e', `${ref}^{commit}`], { ignoreReturnCode: true })).exitCode === 0;
+async function hasCommit(ref, silent = false) {
+    return (await gitExec(['cat-file', '-e', `${ref}^{commit}`], { ignoreReturnCode: true, silent })).exitCode === 0;
 }
 async function getCommitCount() {
     const output = (await gitExec(['rev-list', '--count', '--all'])).stdout;

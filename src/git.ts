@@ -6,7 +6,10 @@ import {ensureSafeDirectory, getGitEnv, isDubiousOwnershipError} from './safe-di
 export const NULL_SHA = '0000000000000000000000000000000000000000'
 export const HEAD = 'HEAD'
 
-export async function gitExec(args: string[], options?: {ignoreReturnCode?: boolean}): Promise<ExecOutput> {
+export async function gitExec(
+  args: string[],
+  options?: {ignoreReturnCode?: boolean; silent?: boolean}
+): Promise<ExecOutput> {
   // ignoreReturnCode is always set so exitCode and stderr stay inspectable - failures are re-thrown below
   const execute = async (): Promise<ExecOutput> =>
     getExecOutput('git', args, {...options, ignoreReturnCode: true, env: getGitEnv()})
@@ -44,13 +47,36 @@ export async function getChangesInLastCommit(): Promise<File[]> {
   core.startGroup(`Change detection in last commit`)
   let output = ''
   try {
-    output = (await gitExec(['log', '--format=', '--no-renames', '--name-status', '-z', '-n', '1'])).stdout
+    const revList = await gitExec(['rev-list', '--parents', '-n', '1', HEAD, '--'], {silent: true})
+    const [head, visibleParent] = revList.stdout.trim().split(' ')
+    const parent = visibleParent ?? (await getParentAtHistoryBoundary(head))
+    const options = ['--no-renames', '--name-status', '-z']
+    const args = parent
+      ? ['diff', ...options, parent, head, '--']
+      : ['diff-tree', '--root', '--no-commit-id', '-r', ...options, head, '--']
+    output = (await gitExec(args)).stdout
   } finally {
     fixStdOutNullTermination()
     core.endGroup()
   }
 
   return parseGitDiffOutput(output)
+}
+
+async function getParentAtHistoryBoundary(head: string): Promise<string | undefined> {
+  // Revision walks omit parent links at a shallow boundary. Read the commit header to distinguish a true root.
+  const commit = await gitExec(['cat-file', 'commit', head], {silent: true})
+  const header = commit.stdout.split('\n\n', 1)[0]
+  const parent = header.match(/^parent ([0-9a-f]+)$/m)?.[1]
+  if (!parent || (await hasCommit(parent, true))) {
+    return parent
+  }
+
+  await gitExec(['fetch', '--no-tags', '--deepen=1', 'origin', head], {ignoreReturnCode: true})
+  if (!(await hasCommit(parent, true))) {
+    throw new Error('The parent of the last commit is unavailable. Set actions/checkout fetch-depth to at least 2.')
+  }
+  return parent
 }
 
 export async function getChanges(base: string, head: string): Promise<File[]> {
@@ -232,8 +258,8 @@ export function isGitSha(ref: string): boolean {
   return /^[a-z0-9]{40}$/.test(ref)
 }
 
-async function hasCommit(ref: string): Promise<boolean> {
-  return (await gitExec(['cat-file', '-e', `${ref}^{commit}`], {ignoreReturnCode: true})).exitCode === 0
+async function hasCommit(ref: string, silent = false): Promise<boolean> {
+  return (await gitExec(['cat-file', '-e', `${ref}^{commit}`], {ignoreReturnCode: true, silent})).exitCode === 0
 }
 
 async function getCommitCount(): Promise<number> {
