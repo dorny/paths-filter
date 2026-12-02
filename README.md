@@ -41,7 +41,8 @@ don't allow this because they don't work on a level of individual jobs or steps.
     - Changes are detected against the provided `base` commit
   - Workflow triggered by any other **[event](https://docs.github.com/en/free-pro-team@latest/actions/reference/events-that-trigger-workflows)**
   when `base` input parameter is the same as the branch that triggered the workflow:
-    - Changes are detected from the last commit
+    - Changes are detected by comparing the last commit with its first parent.
+      A shallow checkout fetches one extra generation from `origin` if the parent commit is missing.
   - Uses git commands to detect changes - repository must be already [checked out](https://github.com/actions/checkout)
 - **Local changes**
   - Workflow triggered by any event when `base` input parameter is set to `HEAD`
