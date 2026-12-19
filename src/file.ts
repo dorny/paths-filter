@@ -1,6 +1,7 @@
 export interface File {
   filename: string
   status: ChangeStatus
+  ranges?: {added: [number, number][]; removed: [number, number][]}
 }
 
 export enum ChangeStatus {
