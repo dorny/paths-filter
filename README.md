@@ -155,6 +155,12 @@ For more information, see [CHANGELOG](https://github.com/dorny/paths-filter/blob
     #   'csv'   - Coma separated list of filenames.
     #             If needed, it uses double quotes to wrap filename with unsafe characters.
     #   'json'  - File paths are formatted as JSON array.
+    #   'json-ranges' - JSON objects with filename, status and changed line ranges.
+    #     Example: [{"filename":"src/a.ts","status":"modified","ranges":{"added":[[3,5]],"removed":[[3,4]]}}]
+    #     Ranges are inclusive and one-based. Added lines use the new file, removed lines the old file.
+    #     Only the PR API provides patches. Git-only runs, absent patches and count mismatches
+    #     return ranges: null. Treat null as a reason to check the entire file.
+    #     For renames, the old path gets removals and the new path gets additions.
     #   'shell' - Space delimited list usable as command-line argument list in Linux shell.
     #             If needed, it uses single or double quotes to wrap filename with unsafe characters.
     #   'escape'- Space delimited list usable as command-line argument list in Linux shell.

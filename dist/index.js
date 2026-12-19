@@ -534,6 +534,47 @@ const statusMap = {
 
 /***/ }),
 
+/***/ 2033:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.changedRanges = void 0;
+const coordinates_1 = __nccwpck_require__(6897);
+function append(ranges, line) {
+    const last = ranges[ranges.length - 1];
+    if (last && last[1] + 1 === line)
+        last[1] = line;
+    else
+        ranges.push([line, line]);
+}
+function changedRanges(file) {
+    if (!file.patch)
+        return undefined;
+    const added = [];
+    const removed = [];
+    let additions = 0;
+    let deletions = 0;
+    for (const row of (0, coordinates_1.patchCoordinates)(file.patch)) {
+        if (row.type === 'added') {
+            append(added, row.newLine);
+            additions++;
+        }
+        else if (row.type === 'removed') {
+            append(removed, row.oldLine);
+            deletions++;
+        }
+    }
+    if (additions !== file.additions || deletions !== file.deletions)
+        return undefined;
+    return { added, removed };
+}
+exports.changedRanges = changedRanges;
+
+
+/***/ }),
+
 /***/ 7402:
 /***/ ((__unused_webpack_module, exports) => {
 
@@ -633,6 +674,7 @@ const github = __importStar(__nccwpck_require__(5438));
 const filter_1 = __nccwpck_require__(3707);
 const file_1 = __nccwpck_require__(4014);
 const git = __importStar(__nccwpck_require__(3374));
+const changed_ranges_1 = __nccwpck_require__(2033);
 const safe_directory_1 = __nccwpck_require__(2126);
 const shell_escape_1 = __nccwpck_require__(4613);
 const csv_escape_1 = __nccwpck_require__(7402);
@@ -661,7 +703,7 @@ async function run() {
         }
         const filterConfig = { predicateQuantifier };
         const filter = new filter_1.Filter(filtersYaml, filterConfig);
-        const files = await getChangedFiles(token, base, ref, initialFetchDepth);
+        const files = await getChangedFiles(token, base, ref, initialFetchDepth, listFiles === 'json-ranges');
         core.info(`Detected ${files.length} changed files`);
         const results = filter.match(files);
         exportResults(results, listFiles);
@@ -685,7 +727,7 @@ function getConfigFileContent(configPath) {
     }
     return fs.readFileSync(configPath, { encoding: 'utf8' });
 }
-async function getChangedFiles(token, base, ref, initialFetchDepth) {
+async function getChangedFiles(token, base, ref, initialFetchDepth, includeRanges) {
     var _a, _b;
     // if base is 'HEAD' only local uncommitted changes will be detected
     // This is the simplest case as we don't need to fetch more commits or evaluate current/before refs
@@ -710,7 +752,7 @@ async function getChangedFiles(token, base, ref, initialFetchDepth) {
                 if (base) {
                     core.warning(`'base' input parameter is ignored when action is triggered by pull request event and 'token' is provided - set token: '' to detect changes using git diff against 'base'`);
                 }
-                return await getChangedFilesFromApi(token, pr);
+                return await getChangedFilesFromApi(token, pr, includeRanges);
             }
             if (github.context.eventName === 'pull_request_target') {
                 // pull_request_target is executed in context of base branch and GITHUB_SHA points to last commit in base branch
@@ -790,7 +832,7 @@ async function getChangedFilesFromGit(base, head, initialFetchDepth) {
     return await git.getChangesSinceMergeBase(base, head, initialFetchDepth);
 }
 // Uses github REST api to get list of files changed in PR
-async function getChangedFilesFromApi(token, pullRequest) {
+async function getChangedFilesFromApi(token, pullRequest, includeRanges) {
     core.startGroup(`Fetching list of changed files for PR#${pullRequest.number} from GitHub API`);
     try {
         const client = github.getOctokit(token);
@@ -809,18 +851,21 @@ async function getChangedFilesFromApi(token, pullRequest) {
             core.info(`Received ${response.data.length} items`);
             for (const row of response.data) {
                 core.info(`[${row.status}] ${row.filename}`);
+                const ranges = includeRanges ? (0, changed_ranges_1.changedRanges)(row) : undefined;
                 // There's no obvious use-case for detection of renames
                 // Therefore we treat it as if rename detection in git diff was turned off.
                 // Rename is replaced by delete of original filename and add of new filename
                 if (row.status === file_1.ChangeStatus.Renamed) {
                     files.push({
                         filename: row.filename,
-                        status: file_1.ChangeStatus.Added
+                        status: file_1.ChangeStatus.Added,
+                        ranges: ranges && { added: ranges.added, removed: [] }
                     });
                     files.push({
                         // 'previous_filename' for some unknown reason isn't in the type definition or documentation
                         filename: row.previous_filename,
-                        status: file_1.ChangeStatus.Deleted
+                        status: file_1.ChangeStatus.Deleted,
+                        ranges: ranges && { added: [], removed: ranges.removed }
                     });
                 }
                 else {
@@ -828,7 +873,8 @@ async function getChangedFilesFromApi(token, pullRequest) {
                     const status = row.status === 'removed' ? file_1.ChangeStatus.Deleted : row.status;
                     files.push({
                         filename: row.filename,
-                        status
+                        status,
+                        ranges
                     });
                 }
             }
@@ -877,6 +923,8 @@ function serializeExport(files, format) {
     switch (format) {
         case 'csv':
             return fileNames.map(csv_escape_1.csvEscape).join(',');
+        case 'json-ranges':
+            return JSON.stringify(files.map(({ filename, status, ranges }) => ({ filename, status, ranges: ranges !== null && ranges !== void 0 ? ranges : null })));
         case 'json':
             return JSON.stringify(fileNames);
         case 'escape':
@@ -888,7 +936,7 @@ function serializeExport(files, format) {
     }
 }
 function isExportFormat(value) {
-    return ['none', 'csv', 'shell', 'json', 'escape'].includes(value);
+    return ['none', 'csv', 'shell', 'json', 'json-ranges', 'escape'].includes(value);
 }
 function getErrorMessage(error) {
     if (error instanceof Error)
@@ -39669,6 +39717,61 @@ function parseParams (str) {
 module.exports = parseParams
 
 
+/***/ }),
+
+/***/ 6897:
+/***/ ((__unused_webpack___webpack_module__, __webpack_exports__, __nccwpck_require__) => {
+
+"use strict";
+__nccwpck_require__.r(__webpack_exports__);
+/* harmony export */ __nccwpck_require__.d(__webpack_exports__, {
+/* harmony export */   "patchCoordinates": () => (/* binding */ patchCoordinates)
+/* harmony export */ });
+/**
+ * Iterate actual rows of a single-file unified patch, including partial host API hunks.
+ * The iterator does not assert completeness or validate the patch against a commit.
+ */
+function* patchCoordinates(patch) {
+  if (typeof patch !== 'string') throw new TypeError('expected a file patch')
+  let left = 0, right = 0, oldLine = 0, newLine = 0
+  let cursor = 0
+  while (cursor < patch.length) {
+    const end = patch.indexOf('\n', cursor)
+    const row = patch.slice(cursor, end === -1 ? patch.length : end).replace(/\r$/, '')
+    cursor = end === -1 ? patch.length : end + 1
+    if (row.startsWith('@@')) {
+      left = right = 0
+      const h = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row)
+      if (!h) continue
+      oldLine = Number(h[1])
+      newLine = Number(h[3])
+      left = Number(h[2] ?? 1)
+      right = Number(h[4] ?? 1)
+      if ((left && !oldLine) || (right && !newLine) ||
+          !Number.isSafeInteger(oldLine + left) || !Number.isSafeInteger(newLine + right)) {
+        left = right = 0
+      }
+      continue
+    }
+    if ((!left && !right) || row.startsWith('\\')) continue
+    if (row.startsWith('+') && right) {
+      right--
+      yield { type: 'added', oldLine: null, newLine: newLine++ }
+    } else if (row.startsWith('-') && left) {
+      left--
+      yield { type: 'removed', oldLine: oldLine++, newLine: null }
+    } else if ((row.startsWith(' ') || row === '') && left && right) {
+      // diff.suppressBlankEmpty drops the prefix on empty context lines.
+      left--
+      right--
+      yield { type: 'context', oldLine: oldLine++, newLine: newLine++ }
+    } else {
+      left = right = 0
+    }
+  }
+}
+
+
 /***/ })
 
 /******/ 	});
@@ -39704,6 +39807,34 @@ module.exports = parseParams
 /******/ 	}
 /******/ 	
 /************************************************************************/
+/******/ 	/* webpack/runtime/define property getters */
+/******/ 	(() => {
+/******/ 		// define getter functions for harmony exports
+/******/ 		__nccwpck_require__.d = (exports, definition) => {
+/******/ 			for(var key in definition) {
+/******/ 				if(__nccwpck_require__.o(definition, key) && !__nccwpck_require__.o(exports, key)) {
+/******/ 					Object.defineProperty(exports, key, { enumerable: true, get: definition[key] });
+/******/ 				}
+/******/ 			}
+/******/ 		};
+/******/ 	})();
+/******/ 	
+/******/ 	/* webpack/runtime/hasOwnProperty shorthand */
+/******/ 	(() => {
+/******/ 		__nccwpck_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj, prop))
+/******/ 	})();
+/******/ 	
+/******/ 	/* webpack/runtime/make namespace object */
+/******/ 	(() => {
+/******/ 		// define __esModule on exports
+/******/ 		__nccwpck_require__.r = (exports) => {
+/******/ 			if(typeof Symbol !== 'undefined' && Symbol.toStringTag) {
+/******/ 				Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
+/******/ 			}
+/******/ 			Object.defineProperty(exports, '__esModule', { value: true });
+/******/ 		};
+/******/ 	})();
+/******/ 	
 /******/ 	/* webpack/runtime/compat */
 /******/ 	
 /******/ 	if (typeof __nccwpck_require__ !== 'undefined') __nccwpck_require__.ab = __dirname + "/";

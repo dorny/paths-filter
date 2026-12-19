@@ -14,11 +14,12 @@ import {
 } from './filter'
 import {File, ChangeStatus} from './file'
 import * as git from './git'
+import {changedRanges} from './list-format/changed-ranges'
 import {cleanup as cleanupSafeDirectory} from './safe-directory'
 import {backslashEscape, shellEscape} from './list-format/shell-escape'
 import {csvEscape} from './list-format/csv-escape'
 
-type ExportFormat = 'none' | 'csv' | 'json' | 'shell' | 'escape'
+type ExportFormat = 'none' | 'csv' | 'json' | 'json-ranges' | 'shell' | 'escape'
 
 async function run(): Promise<void> {
   try {
@@ -50,7 +51,7 @@ async function run(): Promise<void> {
     const filterConfig: FilterConfig = {predicateQuantifier}
 
     const filter = new Filter(filtersYaml, filterConfig)
-    const files = await getChangedFiles(token, base, ref, initialFetchDepth)
+    const files = await getChangedFiles(token, base, ref, initialFetchDepth, listFiles === 'json-ranges')
     core.info(`Detected ${files.length} changed files`)
     const results = filter.match(files)
     exportResults(results, listFiles)
@@ -77,7 +78,13 @@ function getConfigFileContent(configPath: string): string {
   return fs.readFileSync(configPath, {encoding: 'utf8'})
 }
 
-async function getChangedFiles(token: string, base: string, ref: string, initialFetchDepth: number): Promise<File[]> {
+async function getChangedFiles(
+  token: string,
+  base: string,
+  ref: string,
+  initialFetchDepth: number,
+  includeRanges: boolean
+): Promise<File[]> {
   // if base is 'HEAD' only local uncommitted changes will be detected
   // This is the simplest case as we don't need to fetch more commits or evaluate current/before refs
   if (base === git.HEAD) {
@@ -104,7 +111,7 @@ async function getChangedFiles(token: string, base: string, ref: string, initial
             `'base' input parameter is ignored when action is triggered by pull request event and 'token' is provided - set token: '' to detect changes using git diff against 'base'`
           )
         }
-        return await getChangedFilesFromApi(token, pr)
+        return await getChangedFilesFromApi(token, pr, includeRanges)
       }
       if (github.context.eventName === 'pull_request_target') {
         // pull_request_target is executed in context of base branch and GITHUB_SHA points to last commit in base branch
@@ -201,7 +208,11 @@ async function getChangedFilesFromGit(base: string, head: string, initialFetchDe
 }
 
 // Uses github REST api to get list of files changed in PR
-async function getChangedFilesFromApi(token: string, pullRequest: PullRequest): Promise<File[]> {
+async function getChangedFilesFromApi(
+  token: string,
+  pullRequest: PullRequest,
+  includeRanges: boolean
+): Promise<File[]> {
   core.startGroup(`Fetching list of changed files for PR#${pullRequest.number} from GitHub API`)
   try {
     const client = github.getOctokit(token)
@@ -224,25 +235,29 @@ async function getChangedFilesFromApi(token: string, pullRequest: PullRequest): 
 
       for (const row of response.data as GetResponseDataTypeFromEndpointMethod<typeof client.rest.pulls.listFiles>) {
         core.info(`[${row.status}] ${row.filename}`)
+        const ranges = includeRanges ? changedRanges(row) : undefined
         // There's no obvious use-case for detection of renames
         // Therefore we treat it as if rename detection in git diff was turned off.
         // Rename is replaced by delete of original filename and add of new filename
         if (row.status === ChangeStatus.Renamed) {
           files.push({
             filename: row.filename,
-            status: ChangeStatus.Added
+            status: ChangeStatus.Added,
+            ranges: ranges && {added: ranges.added, removed: []}
           })
           files.push({
             // 'previous_filename' for some unknown reason isn't in the type definition or documentation
             filename: (<any>row).previous_filename as string,
-            status: ChangeStatus.Deleted
+            status: ChangeStatus.Deleted,
+            ranges: ranges && {added: [], removed: ranges.removed}
           })
         } else {
           // Github status and git status variants are same except for deleted files
           const status = row.status === 'removed' ? ChangeStatus.Deleted : (row.status as ChangeStatus)
           files.push({
             filename: row.filename,
-            status
+            status,
+            ranges
           })
         }
       }
@@ -293,6 +308,8 @@ function serializeExport(files: File[], format: ExportFormat): string {
   switch (format) {
     case 'csv':
       return fileNames.map(csvEscape).join(',')
+    case 'json-ranges':
+      return JSON.stringify(files.map(({filename, status, ranges}) => ({filename, status, ranges: ranges ?? null})))
     case 'json':
       return JSON.stringify(fileNames)
     case 'escape':
@@ -305,7 +322,7 @@ function serializeExport(files: File[], format: ExportFormat): string {
 }
 
 function isExportFormat(value: string): value is ExportFormat {
-  return ['none', 'csv', 'shell', 'json', 'escape'].includes(value)
+  return ['none', 'csv', 'shell', 'json', 'json-ranges', 'escape'].includes(value)
 }
 
 function getErrorMessage(error: unknown): string {
